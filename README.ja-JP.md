@@ -44,7 +44,7 @@
 - 🔊 **完了サウンド**：認識成功時に短いビープ（ミュート環境では自動で抑止）
 - 📶 **ステータス & 診断**：モード切替トースト、認識中の思考アニメーション、8 秒のタイムアウト ガード、失敗診断のワンクリック コピー
 - 👁️ **訪問統計**：サイト累計 PV（Worker 第一、busuanzi フォールバック）+ デバイス別訪問回数
-- 🔐 **クォータ システム**：ローカルの無料枠カウント、ライセンス コードで永久解除、アカウント不要
+- 🔐 **クォータ システム**：無料枠とライセンス認証は Worker がサーバ側で検証、ライセンス コードで永久解除、アカウント不要
 
 ## 🎨 UI デザイン
 
@@ -85,7 +85,7 @@ aura-vision/
 │   │   └── useTypewriter.ts      # タイプライター アニメーション フック
 │   ├── utils/
 │   │   ├── ai-service.ts         # モデル リクエスト ラッパ & 結果解析
-│   │   ├── quota.ts              # ローカル クォータ カウント & ライセンス コード検証
+│   │   ├── quota.ts              # デバイス ID とライセンス認証リクエスト（クォータは Worker が管理）
 │   │   ├── site-stats.ts         # サイト統計フック（Worker 第一 + busuanzi フォールバック）
 │   │   ├── visitor.ts            # デバイス別訪問統計
 │   │   ├── config.ts             # 外部エンドポイントの統一設定
@@ -97,7 +97,6 @@ aura-vision/
 │   └── smoke.spec.ts             # Playwright スモーク：ページ ロード、ライセンス フロー
 ├── api/
 │   ├── identify.js               # Vercel Serverless 予備フォワーダ（NVIDIA API）
-│   ├── activate.js               # Vercel Serverless ライセンス コード検証
 │   └── _util.js                  # 共有ヘルパ：CORS 許可リスト、レート制限、ボディ解析
 ├── worker/                       # 本番 Cloudflare Worker ソース（worker/README.md を参照）
 └── .github/
@@ -121,7 +120,7 @@ npm run dev
 | `npm run dev` | ローカル開発サーバを起動（カメラ権限が必要） |
 | `npm run lint` | ESLint チェック |
 | `npm run test` | Vitest 単体テスト |
-| `npm run e2e` | Playwright スモーク テスト（本番 API 経由の実ライセンス チェーン） |
+| `npm run e2e` | Playwright スモーク テスト（ローカルでは Worker をモック、`E2E_BASE_URL` 設定時は実チェーン） |
 | `npm run build` | TypeScript 型チェック + 本番ビルド |
 
 デプロイについて：`main` ブランチへの push 後、GitHub Actions が単体テスト→ビルド→GitHub Pages 公開→Playwright による本番スモークまで自動実行します。手動作業は不要です。
@@ -133,35 +132,36 @@ npm run dev
 | `NVIDIA_API_KEY` | Cloudflare Worker | 本番バックエンドのキー。Worker 側のみに保存され、フロントエンドは一切保持しない |
 | `NVIDIA_API_KEY` | Vercel プロジェクト設定 | 予備 Serverless フォワーダ（`api/identify.js`）を使う場合のみ必要 |
 | `NVIDIA_VISION_MODEL` | Worker 環境変数 / Vercel プロジェクト設定 | 任意。プライマリ ビジョン モデルを上書き（フォールバック チェーンは llama-3.2 90B に固定） |
-| `ACTIVATION_CODES` | Vercel プロジェクト設定 | 有効なライセンス コードのリスト（カンマ/改行区切り）。設定するとコードはサーバ側で検証される |
+| `ACTIVATION_CODES` | Worker シークレット | 有効なライセンス コードのリスト（カンマ/改行区切り）。未設定の場合はどのコードも通らない |
+| `FREE_QUOTA` / `FREE_IP_DAILY_LIMIT` | `worker/wrangler.toml` | デバイスごとの無料回数（既定 15）/ IP ごとの 1 日（UTC）の無料回数（既定 30） |
+| `BACKUP_IDENTIFY_ENABLED` | Vercel プロジェクト設定 | `true` で予備フォワーダを有効化。この経路は**クォータを検証しない**ため既定で無効 |
+| `E2E_ACTIVATION_CODE` | GitHub Actions シークレット | 任意。デプロイ後のスモーク テスト用の有効なコード（未設定なら解除テストをスキップ） |
 | `ALLOWED_ORIGINS` | Worker 環境変数 / Vercel プロジェクト設定 | 任意。CORS 許可リストに追加するオリジン（カンマ区切り） |
 | `VITE_WORKER_BASE` | ビルド時環境変数 | 任意。Cloudflare Worker の URL を上書き |
-| `VITE_API_BASE` | ビルド時環境変数 | 任意。Vercel デプロイのベース URL。設定するとライセンス認証はサーバ側検証になる |
-| `VITE_STRICT_ACTIVATION` | ビルド時環境変数 | `true` にするとバックエンド到達不能時にライセンス認証を拒否（デフォルトはオフライン フォールバックを許可） |
 
 ## 🔌 API リファレンス
 
 - **本番チェーン（Cloudflare Worker）**
-  - `POST` JSON：`{ "imageDataUrl": "<純 Base64>", "prompt": "<中国語プロンプト>", "stream": true }`
+  - `POST` JSON：`{ "imageDataUrl": "<純 Base64>", "prompt": "<中国語プロンプト>", "deviceId": "<UUID>", "stream": true }`
   - レスポンス：ストリーミング時は SSE トークン ストリーム。ストリーム非対応のバックエンドは NVIDIA の生構造を返し、フロントエンドは `choices[0].message.content` の抽出を優先し、解析失敗時は全文表示へフォールバック
   - ハード リミットは予備チェーンと同一：デコード後画像 ≤ 4.5MB、ボディ ≤ 8MB、IP ごとに毎分 10 リクエスト（超過で 429）
-- **予備チェーン（Vercel `POST /api/identify`）**
+- **予備チェーン（Vercel `POST /api/identify`、`BACKUP_IDENTIFY_ENABLED=true` の場合のみ有効）**
   - リクエスト ボディ：`{ "imageDataUrl": "<純 Base64>", "prompt": "<中国語プロンプト>" }`。プロンプトはサーバ側で採用される（5〜500 文字、範囲外はデフォルト プロンプトへフォールバック）
   - デコード後の画像は約 ≤ 4.5MB に制限。IP ごとに毎分 10 リクエストのレート制限（超過で 429）
   - CORS は許可リストのオリジンのみ（GitHub Pages ドメイン + `ALLOWED_ORIGINS`）。ワイルドカードは不使用
   - モデル フォールバック チェーン：llama-3.2-11b-vision → llama-3.2-90b-vision（404 で自動切替）
-- **ライセンス検証（Vercel `POST /api/activate`）**
-  - リクエスト ボディ：`{ "code": "<ライセンス コード>" }`。`ACTIVATION_CODES` のリスト内なら `{ "ok": true }`、それ以外は 403
+- **ライセンス認証（Worker `POST /activate`）**
+  - リクエスト ボディ：`{ "code": "<ライセンス コード>", "deviceId": "<UUID>" }`。`ACTIVATION_CODES` のリスト内ならデバイスを解除して `{ "ok": true }`、それ以外は 403
   - IP ごとに毎分 10 回のレート制限で総当たりを防止
 - **ルート プローブ**：起動時、フロントエンドは Worker へ `GET` プローブを送信。404 が返ると「API ルート未設定」の警告を表示
 
 ## 🔑 クォータとライセンス認証
 
-- フリー モード：デバイスごとに 15 回の無料認識（ローカル カウント、登録不要）。成功した認識のみカウントを消費
+- フリー モード：デバイスごとに 15 回の無料認識を Worker がカウント（登録不要）。成功した新しい結果のみカウントを消費
 - クォータ枯渇時はライセンス モーダルが自動表示され、「面包多」へのリンクからライセンス コードを取得できる
-- `ACTIVATION_CODES`（Vercel）と `VITE_API_BASE`（フロントエンド ビルド）を設定すると、ライセンス コードはフロントエンドの正規表現ではなくサーバ側で検証される
-- バックエンドがない場合はローカルの形式チェックがフォールバックとして残る（`VITE_STRICT_ACTIVATION=true` で無効化）
-- 認証後はそのデバイスが永久にアンロックされ使用制限なし
+- 無料利用には IP ごとに 1 日 30 回の上限もあり、ブラウザ データを消去してもクォータはリセットされない。同じネットワークの未認証ユーザーはこの上限を共有する
+- ライセンス コードの検証は Worker のみが行い、オフライン フォールバックはない
+- 認証後はそのデバイスが永久にアンロックされ使用制限なし。ブラウザ データを消去した場合はコードの再入力が必要
 
 ## ❓ FAQ
 
@@ -196,7 +196,8 @@ npm run dev
 
 - 📷 画像はローカルでサンプリング・圧縮されるのみ——**即時転送され、保存・永続化は一切なし**
 - 🔑 API キーはサーバ側（Worker / Serverless）にのみ存在。フロントエンド コードはキーを保持しない
-- 📊 訪問統計は匿名カウントのみ。個人を特定できる情報は収集しない
+- 📊 訪問統計は匿名カウントのみ
+- 🔐 クォータ検証のため、Worker はランダムなデバイス ID と IP ごとの使用回数、および直近の結果のハッシュを保存する。IP のカウントは約 2 日後に削除される
 
 ## 📄 ライセンス
 

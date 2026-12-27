@@ -1,80 +1,75 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { QUOTA, activateWithCode, getCount, initDefaults, isPro, remaining, setCount } from '../quota'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-type MemStore = Record<string, string>
+const fetchMock = vi.fn()
+let store: Record<string, string>
 
-function stubLocalStorage(): MemStore {
-  const store: MemStore = {}
-  vi.stubGlobal('localStorage', {
-    getItem: (k: string) => (k in store ? store[k] : null),
-    setItem: (k: string, v: string) => {
-      store[k] = String(v)
-    },
-  })
-  return store
+// The device id is cached per module instance, so each test loads a fresh one.
+async function load() {
+  vi.resetModules()
+  return import('../quota')
 }
 
-describe('quota', () => {
-  beforeEach(() => {
-    stubLocalStorage()
-    vi.unstubAllEnvs()
+beforeEach(() => {
+  store = {}
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => store[k] ?? null,
+    setItem: (k: string, v: string) => {
+      store[k] = v
+    },
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  fetchMock.mockReset()
+})
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('getDeviceId', () => {
+  it('persists one id across page loads', async () => {
+    const first = (await load()).getDeviceId()
+    expect(first).toMatch(/^[0-9a-f-]{36}$/)
+    expect((await load()).getDeviceId()).toBe(first)
   })
 
-  it('starts at zero usage and full quota', () => {
-    initDefaults()
-    expect(getCount()).toBe(0)
-    expect(remaining()).toBe(QUOTA)
-    expect(isPro()).toBe(false)
+  it('stays stable within a page load when storage is blocked', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => { throw new Error('blocked') },
+      setItem: () => { throw new Error('blocked') },
+    })
+    const { getDeviceId } = await load()
+    expect(getDeviceId()).toBe(getDeviceId())
+  })
+})
+
+describe('activateWithCode', () => {
+  it('sends the normalized code and device id to the Worker', async () => {
+    fetchMock.mockResolvedValue(Response.json({ ok: true }))
+    const { activateWithCode, getDeviceId } = await load()
+    expect(await activateWithCode(' good-code ')).toEqual({ ok: true })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toMatch(/\/activate$/)
+    expect(JSON.parse(init.body)).toEqual({ code: 'GOOD-CODE', deviceId: getDeviceId() })
   })
 
-  it('counts down as recognitions are recorded', () => {
-    setCount(1)
-    expect(remaining()).toBe(QUOTA - 1)
-    setCount(QUOTA + 5)
-    expect(remaining()).toBe(0)
+  it('never unlocks locally: a legacy-format code fails when the server is down', async () => {
+    fetchMock.mockRejectedValue(new TypeError('network'))
+    const { activateWithCode } = await load()
+    expect(await activateWithCode('CY123S1X')).toEqual({ ok: false, offline: true })
   })
 
-  it('tolerates a corrupted count', () => {
-    const store = stubLocalStorage()
-    store['aura-vision-recognize-count'] = 'not-a-number'
-    expect(getCount()).toBe(0)
+  it.each([
+    [403, { ok: false }],
+    [429, { ok: false, rateLimited: true }],
+    [404, { ok: false, offline: true }],
+    [503, { ok: false, offline: true }],
+  ])('maps HTTP %i', async (status, expected) => {
+    fetchMock.mockResolvedValue(Response.json({ ok: false }, { status }))
+    const { activateWithCode } = await load()
+    expect(await activateWithCode('X')).toEqual(expected)
   })
 
-  it('treats the pro key as active only when set', () => {
-    expect(isPro()).toBe(false)
-    const store = stubLocalStorage()
-    store['AuraVision_VIP_Status'] = 'Active'
-    expect(isPro()).toBe(true)
-  })
-
-  it('initDefaults normalizes invalid values', () => {
-    const store = stubLocalStorage()
-    store['AuraVision_VIP_Status'] = 'garbage'
-    initDefaults()
-    expect(store['AuraVision_VIP_Status']).toBe('inactive')
-  })
-
-  it('accepts legacy-format codes offline and unlocks the device', async () => {
-    const result = await activateWithCode(' cy0a9s1x ')
-    expect(result.ok).toBe(true)
-    expect(isPro()).toBe(true)
-  })
-
-  it('rejects codes that do not match the legacy format', async () => {
-    const result = await activateWithCode('CY Toolong S1X')
-    expect(result.ok).toBe(false)
-    expect(isPro()).toBe(false)
-  })
-
-  it('fails closed in strict mode when no backend is configured', async () => {
-    ;(import.meta.env as unknown as Record<string, unknown>).VITE_STRICT_ACTIVATION = 'true'
-    const result = await activateWithCode('CY000S1X')
-    expect(result.ok).toBe(false)
-    expect(result.offline).toBe(true)
-    expect(isPro()).toBe(false)
-  })
-
-  it('rejects empty input', async () => {
-    expect((await activateWithCode('   ')).ok).toBe(false)
+  it('rejects empty input without a request', async () => {
+    const { activateWithCode } = await load()
+    expect(await activateWithCode('  ')).toEqual({ ok: false })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })

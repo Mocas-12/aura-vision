@@ -1,4 +1,5 @@
 import { WORKER_BASE } from './config'
+import { getDeviceId } from './quota'
 
 export type Recognition = {
   name: string
@@ -60,6 +61,18 @@ export function buildRecognition(rawText: string): Recognition {
     // not JSON — show the text as-is
   }
   return { name: '识别结果', intro: text, facts: '' }
+}
+
+/** The server refused the request because the free quota is used up. */
+export class QuotaExhaustedError extends Error {}
+
+function isQuotaExhausted(status: number, body: string): boolean {
+  if (status !== 402) return false
+  try {
+    return (JSON.parse(body) as { code?: unknown } | null)?.code === 'QUOTA_EXHAUSTED'
+  } catch {
+    return false
+  }
 }
 
 /** Map a thrown fetch/abort error into the failure Recognition shape. */
@@ -125,6 +138,8 @@ export function partialStructured(text: string): { name: string; intro: string }
  * final Recognition. Graceful degradation: if the backend does not answer
  * with an SSE stream (old Worker without stream support), the JSON body is
  * parsed whole and onDelta never fires — callers must handle both cases.
+ * Rejects with QuotaExhaustedError when the server reports no quota left; every
+ * other failure resolves to a failure Recognition.
  */
 export async function recognizeNearestCenterObjectStream(opts: {
   imageDataUrl: string
@@ -137,6 +152,7 @@ export async function recognizeNearestCenterObjectStream(opts: {
   const requestBody = {
     imageDataUrl: cleanImageUrl,
     prompt: opts.prompt ?? DEFAULT_USER_PROMPT,
+    deviceId: getDeviceId(),
     stream: true,
   }
   try {
@@ -149,6 +165,7 @@ export async function recognizeNearestCenterObjectStream(opts: {
     const contentType = res.headers.get('content-type') ?? ''
     if (!res.ok) {
       const responseText = await res.text()
+      if (isQuotaExhausted(res.status, responseText)) throw new QuotaExhaustedError()
       console.error('Worker response error', res.status, responseText)
       throw new Error(`服务器响应异常 (${res.status}): ${responseText}`)
     }
@@ -187,6 +204,7 @@ export async function recognizeNearestCenterObjectStream(opts: {
     }
     return buildRecognition(accumulated)
   } catch (e) {
+    if (e instanceof QuotaExhaustedError) throw e
     console.error('NVIDIA API stream error', e)
     return failureRecognition(e)
   }

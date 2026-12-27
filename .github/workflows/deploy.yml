@@ -28,11 +28,6 @@ jobs:
         run: npm test
 
       - name: Build
-        env:
-          # Vercel deployment base (e.g. https://aura-vision.vercel.app).
-          # Set it as a repository variable to enable server-side activation;
-          # leave it empty to fall back to local activation checks.
-          VITE_API_BASE: ${{ vars.VERCEL_API_BASE }}
         run: npm run build
 
       - name: Add SPA fallback (404 -> index.html)
@@ -46,8 +41,8 @@ jobs:
           clean: true
 
       # Post-deploy smoke against the live site: exercises the real activation
-      # chain (browser → GitHub Pages UI → Vercel API). Runs after deploy so a
-      # Vercel hiccup can't block shipping, but still fails the run visibly.
+      # chain (browser → GitHub Pages UI → Worker). Runs after deploy so a
+      # Worker hiccup can't block shipping, but still fails the run visibly.
       - name: Wait for Pages CDN to serve this build
         run: |
           expected=$(ls dist/assets | grep '^index-.*\.js$' | head -1)
@@ -67,4 +62,6 @@ jobs:
       - name: E2E smoke (production)
         env:
           E2E_BASE_URL: https://mocas-12.github.io
+          # One valid activation code; the unlock test is skipped without it.
+          E2E_ACTIVATION_CODE: ${{ secrets.E2E_ACTIVATION_CODE }}
         run: npx playwright test

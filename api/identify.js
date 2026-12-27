@@ -127,6 +127,13 @@ module.exports = async function (req, res) {
     return
   }
 
+  // This backup route cannot see the Worker's quota store, so leaving it open
+  // would hand out unlimited free recognitions. Enable it only deliberately.
+  if (process.env.BACKUP_IDENTIFY_ENABLED !== 'true') {
+    sendJson(res, 503, { error: 'Backup identify route is disabled' })
+    return
+  }
+
   const apiKey = process.env.NVIDIA_API_KEY
   if (!apiKey) {
     sendJson(res, 500, { error: 'Missing NVIDIA_API_KEY' })
