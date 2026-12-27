@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test'
 
 // CI post-deploy runs set E2E_BASE_URL to smoke the production site directly;
 // local runs default to a private production-mode preview (built with --mode e2e
-// so VITE_API_BASE points at the real backend).
+// against a mocked Worker).
 const baseURL = process.env.E2E_BASE_URL
 
 export default defineConfig({

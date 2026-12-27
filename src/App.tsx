@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useCamera } from './hooks/useCamera'
 import { useRecognition } from './hooks/useRecognition'
-import { initDefaults } from './utils/quota'
 import { useSiteStats } from './utils/site-stats'
 import { WORKER_BASE } from './utils/config'
 import ActivationModal from './components/ActivationModal'
@@ -30,6 +29,7 @@ export default function App() {
     shownFacts,
     resultRef,
     triggerRecognize,
+    onActivated,
   } = useRecognition({
     videoRef,
     canvasRef,
@@ -40,7 +40,6 @@ export default function App() {
   })
 
   useEffect(() => {
-    initDefaults()
     let done = false
     fetch(WORKER_BASE)
       .then((r) => {
@@ -80,6 +79,7 @@ export default function App() {
         open={showActivation}
         onClose={() => setShowActivation(false)}
         onActivated={() => {
+          onActivated()
           setShowActivation(false)
         }}
       />

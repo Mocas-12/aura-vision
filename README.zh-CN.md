@@ -44,7 +44,7 @@
 - 🔊 **完成提示音**：识别成功播放短促提示音（可静音场景下自动降级）
 - 📶 **状态与诊断**：模式切换 Toast 提示、识别中思考动画、8 秒超时保护、失败诊断信息一键复制
 - 👁️ **访问统计**：站点总访问量（Worker 主通道，不蒜子回退）+ 本设备浏览次数
-- 🔐 **额度系统**：本地免费额度计数，激活码永久解锁，全程无需账号
+- 🔐 **额度系统**：免费额度与激活均由 Worker 服务端校验，激活码永久解锁，全程无需账号
 
 ## 🎨 界面设计
 
@@ -85,7 +85,7 @@ aura-vision/
 │   │   └── useTypewriter.ts      # 打字机动画 Hook
 │   ├── utils/
 │   │   ├── ai-service.ts         # 模型请求封装与结果解析
-│   │   ├── quota.ts              # 本地额度计数与激活码校验
+│   │   ├── quota.ts              # 设备 ID 与激活请求（额度由 Worker 记录）
 │   │   ├── site-stats.ts         # 站点统计 Hook（Worker 主通道 + 不蒜子回退）
 │   │   ├── visitor.ts            # 设备级访客统计
 │   │   ├── config.ts             # 外部端点统一配置
@@ -97,7 +97,6 @@ aura-vision/
 │   └── smoke.spec.ts             # Playwright 冒烟测试：页面加载、激活流程
 ├── api/
 │   ├── identify.js               # Vercel Serverless 备用转发（NVIDIA API）
-│   ├── activate.js               # Vercel Serverless 激活码校验
 │   └── _util.js                  # 共享工具：CORS 白名单、限流、请求体解析
 ├── worker/                       # 生产 Cloudflare Worker 源码（见 worker/README.md）
 └── .github/
@@ -121,7 +120,7 @@ npm run dev
 | `npm run dev` | 启动本地开发服务器（需允许摄像头） |
 | `npm run lint` | ESLint 代码检查 |
 | `npm run test` | Vitest 单元测试 |
-| `npm run e2e` | Playwright 冒烟测试（经生产 API 验证真实激活链路） |
+| `npm run e2e` | Playwright 冒烟测试（本地模拟 Worker；设置 `E2E_BASE_URL` 时验证真实链路） |
 | `npm run build` | TypeScript 类型检查 + 生产构建 |
 
 部署说明：`push` 到 `main` 分支后，GitHub Actions 会自动执行单元测试、构建并发布到 GitHub Pages，最后用 Playwright 对线上站点做冒烟验证，无需手动操作。
@@ -133,35 +132,36 @@ npm run dev
 | `NVIDIA_API_KEY` | Cloudflare Worker | 生产后端密钥，仅保存在 Worker 端，前端不持有 |
 | `NVIDIA_API_KEY` | Vercel 项目设置 | 仅在使用备用 Serverless 转发（`api/identify.js`）时需要 |
 | `NVIDIA_VISION_MODEL` | Worker 环境变量 / Vercel 项目设置 | 可选，覆盖首选视觉模型（降级链固定为 llama-3.2 90B） |
-| `ACTIVATION_CODES` | Vercel 项目设置 | 合法激活码清单（逗号/换行分隔）；配置后激活码改为服务端校验 |
+| `ACTIVATION_CODES` | Worker 密钥 | 合法激活码清单（逗号/换行分隔）；未配置时任何激活码都不通过 |
+| `FREE_QUOTA` / `FREE_IP_DAILY_LIMIT` | `worker/wrangler.toml` | 每台设备的免费次数（默认 15）/ 每个 IP 每天（UTC）的免费次数（默认 30） |
+| `BACKUP_IDENTIFY_ENABLED` | Vercel 项目设置 | 设为 `true` 才启用备用转发；该链路**不校验额度**，因此默认关闭 |
+| `E2E_ACTIVATION_CODE` | GitHub Actions 密钥 | 可选，部署后冒烟测试所用的有效激活码（缺失则跳过解锁测试） |
 | `ALLOWED_ORIGINS` | Worker 环境变量 / Vercel 项目设置 | 可选，额外的 CORS 白名单来源（逗号分隔） |
 | `VITE_WORKER_BASE` | 构建时环境变量 | 可选，覆盖 Cloudflare Worker 地址 |
-| `VITE_API_BASE` | 构建时环境变量 | 可选，Vercel 部署地址；配置后激活走服务端校验 |
-| `VITE_STRICT_ACTIVATION` | 构建时环境变量 | 设为 `true` 时后端不可用即拒绝激活（默认允许离线回退） |
 
 ## 🔌 接口说明
 
 - **生产链路（Cloudflare Worker）**
-  - `POST` JSON：`{ "imageDataUrl": "<纯 Base64>", "prompt": "<中文提示词>", "stream": true }`
+  - `POST` JSON：`{ "imageDataUrl": "<纯 Base64>", "prompt": "<中文提示词>", "deviceId": "<UUID>", "stream": true }`
   - 返回：流式请求返回 SSE token 流；不支持流式的后端返回 NVIDIA 原始结构，前端优先提取 `choices[0].message.content`，解析失败时降级为全文展示
   - 硬上限与备用链路一致：图片解码后 ≤ 4.5MB、请求体 ≤ 8MB、每 IP 每分钟限 10 次（超限返回 429）
-- **备用链路（Vercel `POST /api/identify`）**
+- **备用链路（Vercel `POST /api/identify`，需设 `BACKUP_IDENTIFY_ENABLED=true` 才启用）**
   - 请求体：`{ "imageDataUrl": "<纯 Base64>", "prompt": "<中文提示词>" }`，提示词将被服务端采用（长度 5–500 字，超限回退默认提示词）
   - 图片解码后限制约 ≤ 4.5MB；每 IP 每分钟限 10 次（超限返回 429）
   - CORS 仅对白名单来源放行（GitHub Pages 域名 + `ALLOWED_ORIGINS`），不再使用通配符
   - 模型降级链：llama-3.2-11b-vision → llama-3.2-90b-vision（404 时自动切换）
-- **激活校验（Vercel `POST /api/activate`）**
-  - 请求体：`{ "code": "<激活码>" }`；在 `ACTIVATION_CODES` 清单内返回 `{ "ok": true }`，否则 403
+- **激活（Worker `POST /activate`）**
+  - 请求体：`{ "code": "<激活码>", "deviceId": "<UUID>" }`；在 `ACTIVATION_CODES` 清单内则解锁该设备并返回 `{ "ok": true }`，否则 403
   - 每 IP 每分钟限 10 次，防止穷举
 - **路由探测**：前端启动后会向 Worker 发起 `GET` 探测，若返回 404 将显示「API 路由未配置」
 
 ## 🔑 额度与激活
 
-- 免费模式：每台设备内置 15 次免费识别（本地计数，无需注册），且仅成功识别才消耗次数
+- 免费模式：每台设备 15 次免费识别，由 Worker 计数（无需注册），仅成功且结果不重复的识别才消耗次数
 - 超限后自动弹出激活弹窗，可跳转「面包多」获取激活码
-- 配置 `ACTIVATION_CODES`（Vercel）与 `VITE_API_BASE`（前端构建）后，激活码由服务端校验，不再依赖前端正则
-- 未配置后端时保留本地格式校验作为回退（设 `VITE_STRICT_ACTIVATION=true` 可关闭）
-- 激活后本设备永久解锁，不限使用次数
+- 每个 IP 每天另有 30 次免费上限，清除浏览器数据无法重置额度；同一网络下的未激活用户共享该上限
+- 激活码只由 Worker 校验，没有离线回退
+- 激活后本设备永久解锁，不限使用次数；清除浏览器数据后需重新输入激活码
 
 ## ❓ 常见问题
 
@@ -196,7 +196,8 @@ npm run dev
 
 - 📷 图片仅在本地采样与压缩，**即时传输、不落库、不建立存储**
 - 🔑 API 密钥仅保存在服务端（Worker / Serverless），前端代码不持有任何密钥
-- 📊 访客统计只记录匿名计数，不采集个人身份信息
+- 📊 访客统计只记录匿名计数
+- 🔐 为校验额度，Worker 会按随机设备 ID 与 IP 保存使用次数，以及上一次结果的哈希；IP 计数约两天后删除
 
 ## 📄 许可证
 

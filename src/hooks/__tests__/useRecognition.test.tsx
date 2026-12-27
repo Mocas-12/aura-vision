@@ -3,7 +3,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RefObject } from 'react'
 import { useRecognition } from '../useRecognition'
-import { getCount, setCount } from '../../utils/quota'
+import { QuotaExhaustedError } from '../../utils/ai-service'
 
 const streamMock = vi.fn()
 
@@ -43,7 +43,6 @@ function setup() {
 
 beforeEach(() => {
   localStorage.clear()
-  setCount(0)
   // jsdom canvas has no 2d context; stub just enough for the frame capture path.
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
     drawImage: vi.fn(),
@@ -73,7 +72,7 @@ describe('useRecognition', () => {
     expect(Date.now() - started).toBeLessThan(5000)
   })
 
-  it('流式 delta 驱动 liveText，成功结果消耗一次额度', async () => {
+  it('流式 delta 驱动 liveText，成功后清空直播态', async () => {
     streamMock.mockImplementation(async (opts: {
       onDelta?: (delta: string, accumulated: string) => void
     }) => {
@@ -87,19 +86,41 @@ describe('useRecognition', () => {
     })
     expect(result.current.rec).toEqual({ name: '识别结果', intro: '黑色图像', facts: '' })
     expect(result.current.liveText).toBeNull() // finally 清空直播文本
-    expect(getCount()).toBe(1)
   })
 
-  it('相同结果（签名一致）不重复扣减额度', async () => {
-    streamMock.mockResolvedValue({ name: '识别结果', intro: '同一句话', facts: '' })
-    const { result } = setup()
+  it('服务端报告额度用尽时弹出激活，且不再继续请求；激活后恢复', async () => {
+    streamMock.mockRejectedValueOnce(new QuotaExhaustedError())
+    const { result, onQuotaExhausted } = setup()
     await act(async () => {
       await result.current.triggerRecognize(true)
     })
+    expect(onQuotaExhausted).toHaveBeenCalledTimes(1)
+    expect(result.current.rec).toBeNull()
+    expect(result.current.busy).toBe(false)
+
     await act(async () => {
       await result.current.triggerRecognize(true)
     })
-    expect(getCount()).toBe(1)
+    expect(onQuotaExhausted).toHaveBeenCalledTimes(2)
+    expect(streamMock).toHaveBeenCalledTimes(1)
+
+    streamMock.mockResolvedValue({ name: '水杯', intro: '用于饮水', facts: '' })
+    await act(async () => {
+      result.current.onActivated()
+      await result.current.triggerRecognize(true)
+    })
+    expect(result.current.rec?.name).toBe('水杯')
+  })
+
+  it('篡改旧版 localStorage 解锁标记不再绕过额度', async () => {
+    localStorage.setItem('AuraVision_VIP_Status', 'Active')
+    localStorage.setItem('aura-vision-recognize-count', '0')
+    streamMock.mockRejectedValue(new QuotaExhaustedError())
+    const { result, onQuotaExhausted } = setup()
+    await act(async () => {
+      await result.current.triggerRecognize(true)
+    })
+    expect(onQuotaExhausted).toHaveBeenCalledTimes(1)
   })
 
   it('8 秒无首 token 判定识别超时', async () => {

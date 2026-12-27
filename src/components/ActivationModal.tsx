@@ -49,7 +49,7 @@ function ActivationDialog({ onClose, onActivated }: DialogProps) {
       setPhase('success')
       return
     }
-    if (result.rateLimited) setError('尝试次数过多，请一分钟后再试。')
+    if (result.rateLimited) setError('尝试次数过多，请稍后再试。')
     else if (result.offline) setError('激活服务不可用，请检查网络后重试。')
     else setError('激活码无效，请检查是否输入正确。')
     setPhase('idle')
@@ -132,7 +132,7 @@ function ActivationDialog({ onClose, onActivated }: DialogProps) {
             </h2>
             <div className="grad-divider mt-3" />
             <p className="mt-3 text-sm cyber-body">
-              免费识别次数（<span className="cyber-text" style={{ fontFamily: 'monospace' }}>15</span> 次）已耗尽。输入激活码永久解锁，无需注册。
+              本设备的免费次数（<span className="cyber-text" style={{ fontFamily: 'monospace' }}>15</span> 次）或当前网络今日的免费额度已用完。输入激活码永久解锁，无需注册。
             </p>
 
             <form
@@ -146,9 +146,9 @@ function ActivationDialog({ onClose, onActivated }: DialogProps) {
                 <input
                   autoFocus
                   className={`cyber-input w-full px-4 py-3 text-base ${error ? 'border-red-400/60' : ''}`}
-                  placeholder="CY□□□S1X"
+                  placeholder="请输入激活码"
                   value={code}
-                  maxLength={16}
+                  maxLength={64}
                   autoComplete="off"
                   spellCheck={false}
                   disabled={phase === 'loading'}

@@ -4,10 +4,10 @@ import {
   recognizeNearestCenterObjectStream,
   partialStructured,
   diagText,
+  QuotaExhaustedError,
   type Recognition,
 } from '../utils/ai-service'
 import { useTypewriter } from './useTypewriter'
-import { isPro, remaining, getCount, setCount, QUOTA } from '../utils/quota'
 
 interface UseRecognitionOptions {
   videoRef: RefObject<HTMLVideoElement | null>
@@ -21,7 +21,7 @@ interface UseRecognitionOptions {
 
 /**
  * The recognition pipeline: frame capture, request lifecycle (busy/proc state,
- * abort, 8s timeout), quota consumption, completion beep, the 5s auto-mode
+ * abort, 8s timeout), quota-exhausted state, completion beep, the 5s auto-mode
  * interval, and the streamed typewriter rendering of the latest result.
  */
 export function useRecognition({
@@ -46,6 +46,9 @@ export function useRecognition({
   const abortRef = useRef<AbortController | null>(null)
   const resultRef = useRef<HTMLDivElement | null>(null)
   const [silenceUntil, setSilenceUntil] = useState<number>(0)
+  // Set once the server says the quota is gone, so auto mode stops asking it
+  // every 5s. Only a hint: the server decides, and activation clears it.
+  const quotaExhaustedRef = useRef(false)
   const lastSuccessRef = useRef<boolean>(false)
   const [manualLoading, setManualLoading] = useState(false)
   // Accumulated text while an SSE answer is still streaming in; null when the
@@ -80,12 +83,9 @@ export function useRecognition({
       if (Date.now() < silenceUntil) return
     }
     if (streaming) return
-    if (!isPro()) {
-      const r = remaining()
-      if (r <= 0) {
-        onQuotaExhausted()
-        return
-      }
+    if (quotaExhaustedRef.current) {
+      onQuotaExhausted()
+      return
     }
     const v = videoRef.current
     const c = canvasRef.current
@@ -185,16 +185,9 @@ export function useRecognition({
         const ok = result.name !== '识别失败'
         lastSuccessRef.current = ok
         const sig = `${result.name}|${result.intro}`
-        // Auto mode re-fires every 5s: only a *new* result consumes quota and
-        // beeps, so pointing at one object does not burn the free quota down.
+        // Auto mode re-fires every 5s: only a *new* result beeps. (The Worker
+        // applies the same rule when it bills the free quota.)
         const isNewResult = sig !== lastSigRef.current
-        if (ok && isNewResult && !isPro()) {
-          const next = getCount() + 1
-          setCount(next)
-          if (QUOTA - next <= 0) {
-            onQuotaExhausted()
-          }
-        }
         try {
           const el = resultRef.current
           if (el) {
@@ -220,6 +213,12 @@ export function useRecognition({
         }
       }
     } catch (e) {
+      if (e instanceof QuotaExhaustedError) {
+        quotaExhaustedRef.current = true
+        setProc('idle')
+        onQuotaExhausted()
+        return
+      }
       console.error('Processing Status: error', e)
       const name = (e as { name?: string })?.name
       let intro = (e as { message?: string })?.message || String(e)
@@ -236,6 +235,10 @@ export function useRecognition({
       setLiveName(null)
     }
   }, [cameraReady, autoMode, streaming, silenceUntil, setBusyState, videoRef, canvasRef, audioCtxRef, onQuotaExhausted])
+
+  const onActivated = useCallback(() => {
+    quotaExhaustedRef.current = false
+  }, [])
 
   // Keep a ref to the latest callback so the 5s interval stays mounted and its
   // cadence does not reset whenever a dependency of triggerRecognize changes.
@@ -280,5 +283,6 @@ export function useRecognition({
     shownFacts,
     resultRef,
     triggerRecognize,
+    onActivated,
   }
 }

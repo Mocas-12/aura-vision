@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { recognizeNearestCenterObjectStream } from '../ai-service'
+import { QuotaExhaustedError, recognizeNearestCenterObjectStream } from '../ai-service'
 
 // btoa('tiny-frame') — a literal keeps this file free of Node-only globals.
 const IMAGE = 'data:image/jpeg;base64,dGlueS1mcmFtZQ=='
@@ -32,6 +32,16 @@ afterEach(() => {
 })
 
 describe('recognizeNearestCenterObjectStream', () => {
+  it('402 QUOTA_EXHAUSTED 抛出 QuotaExhaustedError；上游自身的 402 仍按失败呈现', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ code: 'QUOTA_EXHAUSTED' }, { status: 402 }))
+    await expect(recognizeNearestCenterObjectStream({ imageDataUrl: IMAGE })).rejects.toBeInstanceOf(
+      QuotaExhaustedError,
+    )
+    fetchMock.mockResolvedValueOnce(Response.json({ error: 'NVIDIA request failed' }, { status: 402 }))
+    const rec = await recognizeNearestCenterObjectStream({ imageDataUrl: IMAGE })
+    expect(rec?.name).toBe('识别失败')
+  })
+
   it('逐 delta 回调并累积，最终解析出 Recognition', async () => {
     fetchMock.mockResolvedValueOnce(sseFetchResponse([sseEvent('这是'), sseEvent('一个'), sseEvent('马克杯')]))
     const deltas: string[] = []

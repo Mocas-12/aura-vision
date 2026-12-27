@@ -60,6 +60,7 @@ function enqueueUpstreamFailure() {
 
 beforeEach(() => {
   vi.stubEnv('NVIDIA_API_KEY', 'test-key')
+  vi.stubEnv('BACKUP_IDENTIFY_ENABLED', 'true')
   captured = []
   ipSeq = 0
   requestMock = vi.spyOn(https, 'request').mockImplementation(() => null as unknown as never)
@@ -95,6 +96,14 @@ describe('identify handler', () => {
     const { res } = jsonRes()
     await identify(jsonReq('PUT'), res)
     expect(res.statusCode).toBe(405)
+  })
+
+  it('默认关闭：未显式启用时返回 503 且不调用上游', async () => {
+    vi.stubEnv('BACKUP_IDENTIFY_ENABLED', '')
+    const { res } = jsonRes()
+    await identify(jsonReq('POST', { imageDataUrl: SMALL_IMAGE }, freshHeaders()), res)
+    expect(res.statusCode).toBe(503)
+    expect(captured).toHaveLength(0)
   })
 
   it('缺少 NVIDIA_API_KEY 返回 500', async () => {

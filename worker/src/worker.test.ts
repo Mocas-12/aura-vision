@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import worker from './worker.js'
+import { fakeQuotaNamespace } from './quota-fake'
 
 const ENV = {
   NVIDIA_API_KEY: 'test-key',
   STATS: { get: vi.fn(), put: vi.fn() },
   ALLOWED_ORIGINS: '',
+  QUOTA: fakeQuotaNamespace(),
 }
 
 const ORIGIN = 'https://mocas-12.github.io'
@@ -41,6 +43,7 @@ function sseResponse(events: unknown[]) {
 const fetchMock = vi.fn()
 
 beforeEach(() => {
+  ENV.QUOTA = fakeQuotaNamespace()
   vi.stubGlobal('fetch', fetchMock)
   fetchMock.mockReset()
 })

@@ -6,6 +6,20 @@ compatibility_date = "2026-09-01"
 # Extra CORS origins, comma-separated. The GitHub Pages domain and local dev
 # ports (5173/4173/4174) are always allowed; add e.g. a Vercel domain here.
 ALLOWED_ORIGINS = ""
+# Free recognitions per device (lifetime) and per IP address (per UTC day). The
+# IP budget is what stops people from resetting the quota by clearing storage.
+FREE_QUOTA = "15"
+FREE_IP_DAILY_LIMIT = "30"
+
+# Quota counters and device unlocks (worker/src/quota.js). Created by
+# `wrangler deploy`; nothing to set up by hand.
+[[durable_objects.bindings]]
+name = "QUOTA"
+class_name = "QuotaCounter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["QuotaCounter"]
 
 [[kv_namespaces]]
 # aura-vision-pv：站点 PV 计数（键 SITE_PV，现网已有真实数据）
